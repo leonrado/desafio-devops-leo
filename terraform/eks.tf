@@ -19,8 +19,8 @@ module "eks" {
   cluster_endpoint_private_access = var.cluster_endpoint_private_access
 
   # Network configuration
-  vpc_id     = aws_vpc.main.id
-  subnet_ids = aws_subnet.private[*].id
+  vpc_id     = module.vpc.vpc_id
+  subnet_ids = module.vpc.private_subnet_ids
 
   # Cluster encryption
   cluster_encryption_config = {
