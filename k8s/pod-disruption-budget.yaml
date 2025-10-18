@@ -1,0 +1,18 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: php-app-pdb
+  namespace: php-app
+  labels:
+    app: php-app
+spec:
+  # Minimum number of pods that must be available during voluntary disruptions
+  # This ensures high availability during node maintenance, upgrades, etc.
+  minAvailable: 1
+
+  # Alternative: maxUnavailable - maximum number of pods that can be unavailable
+  # maxUnavailable: 1
+
+  selector:
+    matchLabels:
+      app: php-app

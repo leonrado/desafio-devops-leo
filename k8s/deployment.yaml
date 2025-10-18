@@ -1,0 +1,208 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: php-app
+  namespace: php-app
+  labels:
+    app: php-app
+    version: v1
+spec:
+  # Number of pod replicas
+  replicas: 3
+
+  # Deployment strategy - RollingUpdate for zero-downtime deployments
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1        # Maximum number of pods that can be created over the desired number
+      maxUnavailable: 0  # Maximum number of pods that can be unavailable during the update
+
+  # Selector to match pods
+  selector:
+    matchLabels:
+      app: php-app
+
+  # Pod template
+  template:
+    metadata:
+      labels:
+        app: php-app
+        version: v1
+      annotations:
+        # Prometheus scraping annotations
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "80"
+        prometheus.io/path: "/metrics"
+
+    spec:
+      # Security context for the pod
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+
+      # Container specification
+      containers:
+      - name: php-app
+        # Image from Docker Hub - will be updated by CI/CD pipeline
+        image: dantedashkov/php-devops-challenge:latest
+        imagePullPolicy: Always
+
+        # Container ports
+        ports:
+        - name: http
+          containerPort: 80
+          protocol: TCP
+
+        # Environment variables
+        env:
+        - name: APP_ENV
+          value: "production"
+        - name: APP_VERSION
+          value: "1.0.0"
+        - name: PHP_MEMORY_LIMIT
+          value: "128M"
+
+        # Resource requests and limits
+        # Requests: Guaranteed resources
+        # Limits: Maximum resources the container can use
+        resources:
+          requests:
+            cpu: 100m       # 0.1 CPU core
+            memory: 128Mi   # 128 MiB RAM
+          limits:
+            cpu: 500m       # 0.5 CPU core
+            memory: 256Mi   # 256 MiB RAM
+
+        # Liveness probe - checks if container is running
+        # If this fails, Kubernetes will restart the container
+        livenessProbe:
+          httpGet:
+            path: /
+            port: http
+            httpHeaders:
+            - name: User-Agent
+              value: k8s-liveness-probe
+          initialDelaySeconds: 10  # Wait 10s before first probe
+          periodSeconds: 10        # Check every 10s
+          timeoutSeconds: 3        # Timeout after 3s
+          successThreshold: 1      # Consider healthy after 1 success
+          failureThreshold: 3      # Consider unhealthy after 3 failures
+
+        # Readiness probe - checks if container is ready to serve traffic
+        # If this fails, the pod is removed from service endpoints
+        readinessProbe:
+          httpGet:
+            path: /
+            port: http
+            httpHeaders:
+            - name: User-Agent
+              value: k8s-readiness-probe
+          initialDelaySeconds: 5   # Wait 5s before first probe
+          periodSeconds: 5         # Check every 5s
+          timeoutSeconds: 3        # Timeout after 3s
+          successThreshold: 1      # Consider ready after 1 success
+          failureThreshold: 2      # Consider not ready after 2 failures
+
+        # Startup probe - gives container more time to start up
+        # Useful for applications with long startup times
+        startupProbe:
+          httpGet:
+            path: /
+            port: http
+          initialDelaySeconds: 0
+          periodSeconds: 5
+          timeoutSeconds: 3
+          successThreshold: 1
+          failureThreshold: 12     # 60s total (12 * 5s)
+
+        # Security context for the container
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: false  # Set to true if app doesn't write to disk
+          runAsNonRoot: true
+          runAsUser: 1000
+          capabilities:
+            drop:
+            - ALL
+            add:
+            - NET_BIND_SERVICE  # Required for binding to port 80
+
+      # Restart policy
+      restartPolicy: Always
+
+      # Termination grace period - time to wait before forcefully killing pod
+      terminationGracePeriodSeconds: 30
+
+      # DNS policy
+      dnsPolicy: ClusterFirst
+
+      # Affinity rules for pod scheduling
+      # This ensures pods are spread across different nodes for high availability
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app
+                  operator: In
+                  values:
+                  - php-app
+              topologyKey: kubernetes.io/hostname
+
+      # Toleration for node taints (if needed)
+      # tolerations:
+      # - key: "node-role"
+      #   operator: "Equal"
+      #   value: "application"
+      #   effect: "NoSchedule"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: php-app-service
+  namespace: php-app
+  labels:
+    app: php-app
+  annotations:
+    # AWS Load Balancer Controller annotations
+    service.beta.kubernetes.io/aws-load-balancer-type: "nlb"  # Network Load Balancer
+    service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing"
+    service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled: "true"
+    # Health check annotations
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-path: "/"
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-port: "80"
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol: "HTTP"
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-interval: "30"
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-timeout: "5"
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-healthy-threshold: "2"
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-unhealthy-threshold: "2"
+spec:
+  type: LoadBalancer
+
+  # Session affinity - useful for stateful applications
+  sessionAffinity: ClientIP
+  sessionAffinityConfig:
+    clientIP:
+      timeoutSeconds: 10800  # 3 hours
+
+  # Selector to match pods
+  selector:
+    app: php-app
+
+  # Ports configuration
+  ports:
+  - name: http
+    protocol: TCP
+    port: 80        # Port exposed by the service
+    targetPort: http # Port on the container
+
+  # External traffic policy
+  # Local preserves client IP but may cause imbalanced traffic
+  # Cluster provides better load balancing but loses client IP
+  externalTrafficPolicy: Cluster
